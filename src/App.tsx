@@ -1,9 +1,17 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, ChevronDown, CircleHelp, Menu, ShieldCheck, X } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, ChevronDown, Menu, MessageCircle, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
+import AccountPanel, { type AccountPanelMode } from './components/AccountPanel';
+import Dashboard from './components/Dashboard';
+import { apiFetch, setSessionToken } from './lib/api';
+import { auth } from './lib/firebase';
+import type { SetupStatus, SignedInUser } from './types/portal';
+import speakingClubImg from './assets/images/home_speaking_club_1796076019943.jpg';
+import ticketsDeskImg from './assets/images/home_tickets_desk_1796076020370.jpg';
+import progressStarsImg from './assets/images/home_progress_stars_1796076020839.jpg';
+
 const BoothScene = lazy(() => import('./BoothScene'));
 
-type Panel = 'signin' | 'join' | null;
-type SignedInUser = { id:string; email:string; name:string; role:'student'|'owner'|'admin' };
 const welcomeConfig = {
   language: 'en',
   heading: 'English, in conversation.',
@@ -14,14 +22,160 @@ const welcomeConfig = {
   position: { x: '66%', y: '44%' },
 };
 
+type PromptTopic = 'story' | 'choices' | 'describe' | 'show';
+
+const PROMPT_DECK: Record<PromptTopic, {label: string; items: Array<{question: string; starter: string}>}> = {
+  story: {
+    label: 'Storytelling',
+    items: [
+      {
+        question: 'If you stepped inside a London red telephone booth and it took you anywhere for one afternoon, where would you go?',
+        starter: 'I would open the door in... and the first thing I would see is...',
+      },
+      {
+        question: 'Invent a brand-new sandwich with three unusual ingredients and convince your group to try a bite.',
+        starter: 'Hear me out—my signature sandwich combines... because it tastes...',
+      },
+      {
+        question: 'A friendly pigeon drops a tiny brass key on your windowsill. What does it unlock?',
+        starter: 'When I picked up the key, I noticed a tiny engraving that said...',
+      },
+    ],
+  },
+  choices: {
+    label: 'Would You Rather',
+    items: [
+      {
+        question: 'Would you rather have a backpack that is always lighter than a feather or shoes that never get muddy?',
+        starter: 'I would definitely choose... because on rainy school mornings...',
+      },
+      {
+        question: 'Would you rather speak every language to animals for a day or understand every joke in the world?',
+        starter: 'Talking to animals would be amazing because my first question would be...',
+      },
+      {
+        question: 'Would you rather live in a treehouse above Hyde Park or a cosy houseboat on the river?',
+        starter: 'A houseboat sounds better to me since every morning I could...',
+      },
+    ],
+  },
+  describe: {
+    label: 'Quick Describe',
+    items: [
+      {
+        question: 'Describe your favourite snack using three lively adjectives without saying its name—can your group guess it?',
+        starter: 'It is crunchy on the outside, warm inside, and usually eaten when...',
+      },
+      {
+        question: 'Tell us about the cosiest corner in your home using only sound and colour words.',
+        starter: 'My favourite spot is pale yellow, quiet except for..., and soft like...',
+      },
+      {
+        question: 'Explain how to play your favourite game in three clear steps.',
+        starter: 'First you set up..., next everyone takes turns..., and you win by...',
+      },
+    ],
+  },
+  show: {
+    label: 'Show & Tell',
+    items: [
+      {
+        question: 'Pick any object within arm’s reach right now. Why is it secretly the most useful thing on your desk?',
+        starter: 'At first glance this looks ordinary, yet without it I could never...',
+      },
+      {
+        question: 'Which book, comic, or film scene always makes you laugh, and what happens right before the funny line?',
+        starter: 'My favourite part starts when the main character tries to...',
+      },
+      {
+        question: 'If our English club designed a mascot together, what animal would it be and what hat would it wear?',
+        starter: 'Our mascot should be a... wearing a... because...',
+      },
+    ],
+  },
+};
+
 export default function App() {
-  const [panel, setPanel] = useState<Panel>(null);
+  const [panel, setPanel] = useState<AccountPanelMode | null>(null);
+  const [resetToken, setResetToken] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [signedIn, setSignedIn] = useState<SignedInUser|null>(null);
+  const [signedIn, setSignedIn] = useState<SignedInUser | null>(null);
+  const [portalOpen, setPortalOpen] = useState(false);
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
+  const [promptTopic, setPromptTopic] = useState<PromptTopic>('story');
+  const [promptIndex, setPromptIndex] = useState(0);
+  const [showStarter, setShowStarter] = useState(false);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     document.documentElement.lang = welcomeConfig.language;
   }, []);
+
+  const refreshSetupStatus = () => {
+    void apiFetch<SetupStatus>('/api/setup/status')
+      .then((res) => setSetupStatus(res))
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('reset_token');
+    if (token) {
+      setResetToken(token);
+      setPanel('reset');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    let active = true;
+    void apiFetch<{user: SignedInUser | null}>('/api/auth/me')
+      .then((res) => {
+        if (active && res.user) setSignedIn(res.user);
+      })
+      .catch(() => undefined);
+
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (!fbUser) return;
+      void (async () => {
+        try {
+          const idToken = await fbUser.getIdToken();
+          setSessionToken(idToken);
+          const res = await apiFetch<{user: SignedInUser}>('/api/auth/firebase', {
+            method: 'POST',
+            body: JSON.stringify({idToken}),
+          });
+          if (active && res.user) {
+            setSignedIn(res.user);
+            refreshSetupStatus();
+          }
+        } catch {
+          // Ignore pending/unverified or signed-out Firebase states
+        }
+      })();
+    });
+
+    refreshSetupStatus();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (panel) refreshSetupStatus();
+  }, [panel]);
+
+  useEffect(() => {
+    const locked = Boolean(panel) || Boolean(signedIn && portalOpen);
+    if (!locked) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  }, [panel, signedIn, portalOpen]);
 
   useEffect(() => {
     let audio: AudioContext | undefined;
@@ -48,62 +202,268 @@ export default function App() {
   }, []);
 
   const openJoin = () => setPanel('join');
+  const workspaceLabel = signedIn?.role === 'student' ? 'My learning' : 'Dashboard';
+  const activeTopicDeck = PROMPT_DECK[promptTopic];
+  const activePrompt = activeTopicDeck.items[promptIndex % activeTopicDeck.items.length];
+
+  const markImageFailed = (key: string) => {
+    setFailedImages((prev) => (prev[key] ? prev : {...prev, [key]: true}));
+  };
+
   return <main>
     <header className="nav-shell">
       <a className="brand" href="#home" aria-label="The English Room home"><span className="brand-mark">E</span><span>THE ENGLISH ROOM</span></a>
       <nav className={menuOpen ? 'nav-links is-open' : 'nav-links'} aria-label="Main navigation">
-        <a href="#approach" onClick={() => setMenuOpen(false)}>Our approach</a>
-        <a href="#learning" onClick={() => setMenuOpen(false)}>Learning</a>
+        <a href="#approach" onClick={() => setMenuOpen(false)}>Club warm-up</a>
+        <a href="#learning" onClick={() => setMenuOpen(false)}>Inside the club</a>
         <a href="#questions" onClick={() => setMenuOpen(false)}>Questions</a>
-        <button className="mobile-signin" onClick={() => { signedIn?setSignedIn(signedIn):setPanel('signin'); setMenuOpen(false); }}>{signedIn?'My learning':'Sign in'}</button>
+        <button className="mobile-signin" onClick={() => { signedIn ? setPortalOpen(true) : setPanel('signin'); setMenuOpen(false); }}>{signedIn ? workspaceLabel : 'Sign in'}</button>
       </nav>
-      <div className="nav-actions">{signedIn?<button className="join-button" onClick={()=>setSignedIn(signedIn)}>My learning <ArrowUpRight size={15}/></button>:<><button className="signin" onClick={() => setPanel('signin')}>Sign in</button><button className="join-button" onClick={openJoin}>Join us <ArrowUpRight size={15}/></button></>}</div>
+      <div className="nav-actions">
+        {signedIn ? (
+          <button className="join-button" onClick={() => setPortalOpen(true)}>
+            {workspaceLabel} <ArrowUpRight size={15}/>
+          </button>
+        ) : (
+          <>
+            <button className="signin" onClick={() => setPanel('signin')}>Sign in</button>
+            <button className="join-button" onClick={openJoin}>Join us <ArrowUpRight size={15}/></button>
+          </>
+        )}
+      </div>
       <button className="menu-toggle" onClick={() => setMenuOpen(v => !v)} aria-label={menuOpen ? 'Close menu' : 'Open menu'}>{menuOpen ? <X/> : <Menu/>}</button>
     </header>
 
     <section id="home" className="hero">
-      <div className="hero-copy">
-        <span className="eyebrow"><span className="status-dot"/> ENGLISH, TAUGHT WITH INTENTION</span>
+      <div className="hero-copy animate-fade-in-up">
+        <span className="eyebrow">SMALL-GROUP ENGLISH CLUBS</span>
         <h1>Find your<br/><em>own words.</em></h1>
-        <p className="hero-description">A more human way to learn English. Thoughtful teaching, small groups and the confidence to take part.</p>
-        <div className="hero-buttons"><button className="primary-button" onClick={openJoin}>Begin your story <ArrowRight size={16}/></button><button className="text-button" onClick={() => document.querySelector('#approach')?.scrollIntoView({behavior:'smooth'})}>Discover our approach <ArrowDown size={15}/></button></div>
+        <p className="hero-description">Lively small groups, playful speaking prompts, and real teachers who make every lesson feel welcoming.</p>
+        <div className="hero-buttons">
+          <button className="primary-button" onClick={openJoin}>Begin your story <ArrowRight size={16}/></button>
+          <button className="text-button" onClick={() => document.querySelector('#approach')?.scrollIntoView({behavior:'smooth'})}>Try a speaking prompt <ArrowDown size={15}/></button>
+        </div>
+        <p className="hero-booth-hint">Click the London booth beside you to open its door.</p>
       </div>
       <div className="scene-wrap" aria-label="Interactive 3D London telephone booth">
         <Suspense fallback={<div className="scene-loading" aria-label="Loading the telephone booth"><span/></div>}><BoothScene config={welcomeConfig}/></Suspense>
       </div>
-      <a className="scroll-cue" href="#approach" aria-label="Scroll to our approach"><span>SCROLL TO EXPLORE</span><i/></a>
+      <a className="scroll-cue" href="#approach" aria-label="Scroll to speaking warm-up"><span>SCROLL TO PLAY</span><i/></a>
+      <div className="hero-orbit" aria-hidden="true"/>
     </section>
 
     <section id="approach" className="approach-section section-pad">
-      <div className="section-kicker"><span>01</span><span>OUR APPROACH</span></div>
-      <div className="approach-grid"><h2>Language lives<br/>in the <em>everyday.</em></h2><div className="approach-copy"><p>Learning a language is more than memorising the rules. It is the small courage of speaking up, the pleasure of being understood, and the connections that follow.</p><p>We build calm, welcoming classrooms where practice feels purposeful and progress feels like your own.</p><button className="underlined-link" onClick={() => document.querySelector('#learning')?.scrollIntoView({behavior:'smooth'})}>How learning works <ArrowRight size={15}/></button></div></div>
+      <div className="section-kicker"><span>01</span><span>SPEAK OUT LOUD</span></div>
+      <div className="home-approach-split">
+        <div className="home-approach-lead">
+          <h2>Language lives<br/>in the <em>everyday.</em></h2>
+          <p>Learning English should never feel like filling in endless silent worksheets. Every club session opens with a quick warm-up prompt so young learners start talking, laughing, and building confidence from minute one.</p>
+          <div className="home-rhythm-notes">
+            <div><span>01</span><p>Pick a playful prompt and try out new words in a low-pressure circle.</p></div>
+            <div><span>02</span><p>Use a sentence starter whenever you need a quick springboard.</p></div>
+            <div><span>03</span><p>Get warm, real-time coaching from your teacher alongside friends.</p></div>
+          </div>
+        </div>
+
+        <div className="home-prompt-board" aria-label="Interactive conversation starter game">
+          <div className="home-prompt-top">
+            <div>
+              <span className="home-prompt-kicker">Try a 30-second warm-up</span>
+              <h3>Clubhouse Prompt Jar</h3>
+            </div>
+            <button
+              type="button"
+              className="home-shuffle-btn"
+              onClick={() => {
+                setPromptIndex((i) => (i + 1) % activeTopicDeck.items.length);
+                setShowStarter(false);
+              }}
+            >
+              <RefreshCw size={14}/> New prompt
+            </button>
+          </div>
+
+          <div className="home-topic-tabs" role="tablist" aria-label="Speaking prompt topics">
+            {(Object.keys(PROMPT_DECK) as PromptTopic[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={promptTopic === key}
+                className={`home-topic-tab ${promptTopic === key ? 'is-active' : ''}`}
+                onClick={() => {
+                  setPromptTopic(key);
+                  setPromptIndex(0);
+                  setShowStarter(false);
+                }}
+              >
+                {PROMPT_DECK[key].label}
+              </button>
+            ))}
+          </div>
+
+          <div className="home-prompt-card">
+            <p className="home-prompt-question">{activePrompt.question}</p>
+            {showStarter && (
+              <div className="home-prompt-starter">
+                <span>Sentence starter</span>
+                <p>“{activePrompt.starter}”</p>
+              </div>
+            )}
+          </div>
+
+          <div className="home-prompt-foot">
+            <button
+              type="button"
+              className="home-starter-toggle"
+              onClick={() => setShowStarter((v) => !v)}
+            >
+              <MessageCircle size={15}/>
+              <span>{showStarter ? 'Hide starter phrase' : 'Need a starter phrase?'}</span>
+            </button>
+            <button type="button" className="underlined-link" onClick={openJoin}>
+              Join a live club <ArrowRight size={15}/>
+            </button>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <section id="learning" className="learning-section section-pad"><div className="section-kicker"><span>02</span><span>THE LEARNING EXPERIENCE</span></div><div className="learning-header"><h2>A little more<br/>room to <em>grow.</em></h2><p>Steady progress, made together. Every part of the experience is designed to make learning feel clear, supportive and connected to real life.</p></div><div className="learning-list"><article><span>01</span><div><h3>Learn in a small group</h3><p>Join a welcoming class where you have time to practise, ask questions and be heard.</p></div><BookOpen/></article><article><span>02</span><div><h3>Find your rhythm</h3><p>A consistent weekly schedule gives new language time to settle in.</p></div><CalendarDays/></article><article><span>03</span><div><h3>Keep your progress close</h3><p>Your learning space brings together upcoming sessions, useful materials and updates.</p></div><ShieldCheck/></article></div></section>
+    <section id="learning" className="learning-section section-pad">
+      <div className="section-kicker"><span>02</span><span>INSIDE THE CLUBHOUSE</span></div>
+      <div className="learning-header">
+        <h2>A little more<br/>room to <em>grow.</em></h2>
+        <p>Everything students and parents need lives in one bright, easy clubhouse—live class tickets, shared materials, and friendly answer-key checks.</p>
+      </div>
 
-    <section className="invite-section"><div className="invite-orbit"/><span className="section-kicker"><span>03</span><span>YOUR NEXT CHAPTER</span></span><h2>Come in.<br/><em>Let's begin.</em></h2><p>Tell us a little about what you want to learn. We'll help you find the right next step.</p><button className="light-button" onClick={openJoin}>Start a conversation <ArrowUpRight size={16}/></button><span className="invite-foot">SMALL GROUPS · HUMAN TEACHING · ROOM TO GROW</span></section>
+      <div className="home-showcase-grid">
+        <article className="home-showcase-card tone-rose">
+          <div className="home-showcase-media">
+            {failedImages.clubCard ? (
+              <div className="home-art-fallback"><BookOpen size={26}/><strong>Small speaking groups</strong></div>
+            ) : (
+              <img
+                src={speakingClubImg}
+                alt="Students chatting together with word cards and a teacher"
+                referrerPolicy="no-referrer"
+                onError={() => markImageFailed('clubCard')}
+              />
+            )}
+          </div>
+          <div className="home-showcase-body">
+            <span className="home-card-step">01 · Speaking Clubs</span>
+            <h3>Small groups where everyone gets a turn</h3>
+            <p>Friendly cohorts keep classes intimate so shy speakers feel comfortable jumping into conversations and storytelling games.</p>
+          </div>
+        </article>
 
-    <section id="questions" className="questions-section section-pad"><div className="section-kicker"><span>04</span><span>A FEW THINGS YOU MAY WONDER</span></div><div className="questions-grid"><h2>Good to<br/><em>know.</em></h2><div className="faq-list"><details><summary>How do I get started?<ChevronDown size={16}/></summary><p>Share your details through the enquiry form and our team will get in touch about your goals and suitable class options.</p></details><details><summary>Who will I learn with?<ChevronDown size={16}/></summary><p>You'll learn with a small group and a teacher who guides the class, makes space for practice and helps you build confidence.</p></details><details><summary>Where can I see my classes?<ChevronDown size={16}/></summary><p>Once your registration is reviewed and your account is approved, your personal learning space will show your schedule and class updates.</p></details></div></div></section>
+        <article className="home-showcase-card tone-sky">
+          <div className="home-showcase-media">
+            {failedImages.ticketsCard ? (
+              <div className="home-art-fallback"><CalendarDays size={26}/><strong>Weekly class tickets</strong></div>
+            ) : (
+              <img
+                src={ticketsDeskImg}
+                alt="Study desk with class video call and crimson class ticket"
+                referrerPolicy="no-referrer"
+                onError={() => markImageFailed('ticketsCard')}
+              />
+            )}
+          </div>
+          <div className="home-showcase-body">
+            <span className="home-card-step">02 · Class Tickets & Files</span>
+            <h3>One-click links and ready-to-download sheets</h3>
+            <p>No hunting through emails before class. Weekly schedules, live meeting tickets, and teacher worksheets wait right inside My learning.</p>
+          </div>
+        </article>
 
-    <footer><a className="brand footer-brand" href="#home"><span className="brand-mark">E</span><span>THE ENGLISH ROOM</span></a><span>ENGLISH, IN CONVERSATION.</span><a href="#home">BACK TO TOP ↑</a><span>© THE ENGLISH ROOM 2026</span></footer>
-    {panel && <AccountPanel mode={panel} close={() => setPanel(null)} onAuthenticated={u=>{setSignedIn(u);setPanel(null)}}/>}
-    {signedIn&&<Portal user={signedIn} close={()=>setSignedIn(null)}/>}
-  </main>
-}
+        <article className="home-showcase-card tone-mint">
+          <div className="home-showcase-media">
+            {failedImages.starsCard ? (
+              <div className="home-art-fallback"><ShieldCheck size={26}/><strong>Clear answer keys</strong></div>
+            ) : (
+              <img
+                src={progressStarsImg}
+                alt="Colorful open notebook with flashcards, green checkmarks, and stars"
+                referrerPolicy="no-referrer"
+                onError={() => markImageFailed('starsCard')}
+              />
+            )}
+          </div>
+          <div className="home-showcase-body">
+            <span className="home-card-step">03 · Assessments & Results</span>
+            <h3>Instant answer comparisons that actually teach</h3>
+            <p>Learners submit short assessments and immediately see their answers side-by-side with the teacher’s answer key.</p>
+          </div>
+        </article>
+      </div>
+    </section>
 
-function AccountPanel({mode, close,onAuthenticated}:{mode:Exclude<Panel,null>;close:()=>void;onAuthenticated:(u:SignedInUser)=>void}) {
-  const [status,setStatus]=useState('');
-  const isJoin=mode==='join';
-  async function submit(e:React.FormEvent<HTMLFormElement>) { e.preventDefault();const formElement=e.currentTarget;setStatus('');const form=new FormData(formElement);const body=isJoin?{name:form.get('name'),email:form.get('email'),password:form.get('password'),goal:''}:{email:form.get('email'),password:form.get('password')};try{const r=await fetch(isJoin?'/api/auth/register':'/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),credentials:'same-origin'});const data=await r.json();if(!r.ok){setStatus(data.error||'The request could not be completed.');return;}if(isJoin){setStatus(data.message||'Check your email to continue.');formElement.reset();return;}onAuthenticated(data.user as SignedInUser)}catch{setStatus('We could not reach the account service. Try again shortly.');} }
-  return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)close()}}><section className="account-panel" role="dialog" aria-modal="true" aria-labelledby="panel-heading"><button className="close-button" onClick={close} aria-label="Close"><X size={20}/></button><span className="eyebrow"><span className="status-dot"/> THE ENGLISH ROOM</span><h2 id="panel-heading">{isJoin?'Start with a hello.':'Welcome back.'}</h2><p>{isJoin?'Tell us about yourself and what you would like to work towards.':'Your learning space is ready when your account is approved.'}</p><form onSubmit={submit}>{isJoin&&<label>Your name<input name="name" autoComplete="name" required maxLength={100} placeholder="How should we address you?"/></label>}<label>Email address<input name="email" type="email" autoComplete="email" required maxLength={254} placeholder="you@example.com"/></label><label>Password<input name="password" type="password" autoComplete={isJoin?'new-password':'current-password'} required minLength={isJoin?12:1} maxLength={128} placeholder={isJoin?'At least 12 characters':'Your password'}/></label><button className="primary-button panel-submit" type="submit">{isJoin?'Send an enquiry':'Sign in'} <ArrowRight size={16}/></button></form>{status&&<p className="form-status" role="status">{status}</p>}<span className="panel-note"><CircleHelp size={14}/> {isJoin?'Your registration is reviewed before access is granted.':'Need help? Get in touch.'}</span></section></div>
-}
+    <section className="invite-section">
+      <div className="invite-orbit"/>
+      <span className="section-kicker"><span>03</span><span>YOUR NEXT CHAPTER</span></span>
+      <h2>Come in.<br/><em>Your seat is waiting.</em></h2>
+      <p>Tell us a little about the learner and their goals. We’ll match them with a welcoming group and share their first class ticket.</p>
+      <button className="light-button" onClick={openJoin}>Start a conversation <ArrowUpRight size={16}/></button>
+      <span className="invite-foot">Small groups · Live teachers · Weekly class tickets</span>
+    </section>
 
-function Portal({user,close}:{user:SignedInUser;close:()=>void}) {
-  const [rows,setRows]=useState<any[]>([]),[message,setMessage]=useState('Loading…');
-  async function load(){const path=user.role==='student'?'/api/student/sessions':user.role==='admin'?'/api/admin/registrations':'/api/owner/groups';try{const r=await fetch(path,{credentials:'same-origin'}),d=await r.json();if(!r.ok)throw new Error(d.error);setRows(user.role==='student'?d.sessions:user.role==='admin'?d.registrations:d.groups);setMessage('')}catch(e){setRows([]);setMessage(e instanceof Error?e.message:'Could not load your learning space.')}}
-  useEffect(()=>{void load()},[]);
-  async function review(id:string,action:'approve'|'reject'){const r=await fetch(`/api/admin/registrations/${id}/${action}`,{method:'POST',credentials:'same-origin'});if(r.ok){setMessage(`Registration ${action}ed.`);void load()}else{const d=await r.json();setMessage(d.error||'Action failed.')}}
-  async function logout(){await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin'});close()}
-  const title=user.role==='student'?'Your learning':user.role==='owner'?'Teaching overview':'Registration review';
-  return <div className="modal-backdrop portal-backdrop"><section className="portal-panel" role="dialog" aria-modal="true" aria-labelledby="portal-title"><header><div><span className="eyebrow"><span className="status-dot"/> {user.role.toUpperCase()} SPACE</span><h2 id="portal-title">{title}</h2><p>{user.name} · {user.email}</p></div><div className="portal-actions"><button className="portal-close" onClick={close} aria-label="Close"><X/></button><button className="signout" onClick={logout}>Sign out</button></div></header>{message&&<p className="portal-message" role="status">{message}</p>}{rows.length===0&&!message&&<div className="empty-state"><span className="empty-icon">—</span><h3>{user.role==='student'?'A little space to begin.':user.role==='admin'?'No registrations to review.':'No groups created yet.'}</h3><p>{user.role==='student'?'Your upcoming sessions will appear here once you have been assigned to a group.':'New records will appear here when they are added.'}</p></div>}<div className="portal-list">{rows.map(row=><article key={row.id} className="portal-row">{user.role==='student'?<><span className="portal-date">{new Date(row.starts_at).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}</span><div><h3>{row.group_name}</h3><p>{new Date(row.starts_at).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})} – {new Date(row.ends_at).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}</p></div>{row.meet_url&&<a className="meet-link" href={row.meet_url} target="_blank" rel="noreferrer">Join session ↗</a>}</>:user.role==='admin'?<><div><h3>{row.display_name}</h3><p>{row.email} · {row.learning_goal||'No learning goal supplied'}{!row.email_verified_at?' · Email not verified':''}</p></div><div className="review-actions"><button disabled={!row.email_verified_at} onClick={()=>void review(row.id,'approve')}>Approve</button><button onClick={()=>void review(row.id,'reject')}>Reject</button></div></>:<><div><h3>{row.name}</h3><p>{row.student_count} enrolled</p></div><span className="group-state">ACTIVE</span></>}</article>)}</div></section></div>
+    <section id="questions" className="questions-section section-pad">
+      <div className="section-kicker"><span>04</span><span>A FEW THINGS YOU MAY WONDER</span></div>
+      <div className="questions-grid">
+        <h2>Good to<br/><em>know.</em></h2>
+        <div className="faq-list">
+          <details>
+            <summary>How do we join a group?<ChevronDown size={16}/></summary>
+            <p>Send a quick enquiry through Join us. Once our team approves your spot, you’ll have instant access to the student clubhouse with your group schedule and class tickets.</p>
+          </details>
+          <details>
+            <summary>Who will my child learn with?<ChevronDown size={16}/></summary>
+            <p>Learners join a small, age-friendly club led by a real teacher who keeps everyone engaged with storytelling, everyday chat, and practical feedback.</p>
+          </details>
+          <details>
+            <summary>Where do class links and study files live?<ChevronDown size={16}/></summary>
+            <p>Inside My learning, every upcoming session appears as a Class Ticket with its meeting link alongside shared teacher worksheets and assessment results.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <footer><a className="brand footer-brand" href="#home"><span className="brand-mark">E</span><span>THE ENGLISH ROOM</span></a><span>English, in conversation.</span><a href="#home">Back to top ↑</a><span>© The English Room 2026</span></footer>
+
+    {panel && (
+      <AccountPanel
+        mode={panel}
+        resetToken={resetToken}
+        setupStatus={setupStatus}
+        close={() => setPanel(null)}
+        onAuthenticated={(user) => {
+          setSignedIn(user);
+          setPanel(null);
+          setPortalOpen(true);
+        }}
+        onSetupCompleted={() => {
+          refreshSetupStatus();
+        }}
+      />
+    )}
+
+    {signedIn && portalOpen && (
+      <Dashboard
+        user={signedIn}
+        close={() => setPortalOpen(false)}
+        onSignedOut={() => {
+          setSignedIn(null);
+          setPortalOpen(false);
+          refreshSetupStatus();
+        }}
+        onSessionExpired={() => {
+          setSignedIn(null);
+          setPortalOpen(false);
+          refreshSetupStatus();
+          setPanel('signin');
+        }}
+      />
+    )}
+  </main>;
 }

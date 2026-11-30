@@ -1,53 +1,45 @@
 # The English Room
 
-A React, TypeScript, Vite and Three.js landing experience with an early Cloudflare Pages Functions + D1 account foundation. The original supplied GLB is included at `public/models/telephone-booth.glb`.
+A React, TypeScript, Vite and Three.js learning portal with a PostgreSQL backend. It can run locally with Node.js or on Cloudflare Workers with Hyperdrive and R2.
 
-## Run the frontend
+## Features
 
-```sh
-npm install
-npm run dev
-```
+- Student sign-up with email verification, sign-in, password reset and account status controls.
+- Staff and owner tools for registrations, users, groups, memberships, recurring schedules and class sessions.
+- Student class tickets, announcements, attendance, exams, submissions and published results.
+- Payment reference submissions and staff review, analytics, platform settings, and audit records.
+- Class material uploads and downloads (local filesystem for development, R2 on Cloudflare).
+- Staff can add and share a meeting URL for a session or a group's upcoming sessions. Automatic Google Calendar/Meet event creation is not included.
 
-Vite serves the marketing pages and 3D scene. Its development server does not run the Cloudflare Pages API, so registration and sign-in need the Cloudflare Pages local runtime described below.
+## Local development
 
-## Local Cloudflare setup
+1. Install Node.js 22 or newer and PostgreSQL 14 or newer.
+2. Run `npm install`.
+3. Create a PostgreSQL database, copy `.env.example` to `.env`, and set `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, and `SQL_DB_NAME`.
+4. Apply the checked-in PostgreSQL migrations with `psql "$DATABASE_URL" -f migrations/postgres/0000_rapid_james_howlett.sql` (or use the equivalent command for your PostgreSQL client).
+5. Set `MAILER_API_KEY` and `EMAIL_FROM` to enable email verification and password reset. Set `PUBLIC_URL` to the local app URL. The email service uses Resend.
+6. Run `npm run dev`; the app opens at `http://localhost:3000`.
 
-1. Install Wrangler (`npm install -D wrangler`) and authenticate with Cloudflare.
-2. Create a D1 database with `npx wrangler d1 create red-telephone`.
-3. Put the created database ID in `wrangler.toml`.
-4. Apply the migration locally: `npx wrangler d1 migrations apply red-telephone --local`.
-5. Build and run the Pages runtime: `npm run build`, then `npx wrangler pages dev dist`.
-6. Add these values to an untracked `.dev.vars` file for email verification:
+To create the first administrator, configure a temporary `BOOTSTRAP_KEY`, then make a `POST /api/setup/administrator` request with that value in the `X-Setup-Key` header and JSON `{ "name": "...", "email": "...", "password": "at-least-16-characters" }`. Remove the key after setup. Keep secrets out of committed files and shell history.
 
-```ini
-MAILER_API_KEY=your-resend-api-key
-EMAIL_FROM=The English Room <verified-sender@example.com>
-PUBLIC_URL=http://127.0.0.1:8788
-BOOTSTRAP_KEY=long-random-one-time-setup-secret
-```
+## Cloudflare Workers deployment
 
-The registration endpoint intentionally returns an unavailable response until email delivery is configured. It never creates an unverified account. Email is sent through Resend; verify the sender domain before production use.
+The Worker uses Cloudflare Workers with `nodejs_compat`, a Hyperdrive PostgreSQL binding named `HYPERDRIVE`, and an R2 bucket binding named `MATERIALS_BUCKET`. The IDs and names in `wrangler.jsonc` are placeholders until you create those resources in your Cloudflare account.
 
-## Initial administrator
+1. Create a PostgreSQL database reachable by Cloudflare Hyperdrive. Create the Hyperdrive configuration and replace the placeholder ID in `wrangler.jsonc` with its ID.
+2. Create the R2 bucket and make its name match `MATERIALS_BUCKET` in `wrangler.jsonc`.
+3. Set Worker secrets `MAILER_API_KEY`, `EMAIL_FROM`, and a temporary `BOOTSTRAP_KEY` with Wrangler or the Cloudflare dashboard. Set `PUBLIC_URL` to the deployed site URL.
+4. Build with `npm run build`; `npm run deploy` builds and deploys the Worker.
+5. Apply the PostgreSQL migration to the database, create the first administrator as described above, then remove `BOOTSTRAP_KEY`.
 
-Once Pages and D1 are running, make one `POST /api/setup/administrator` request with the `X-Setup-Key` header matching `BOOTSTRAP_KEY` and JSON `{ "name": "...", "email": "...", "password": "at-least-16-characters" }`. This endpoint only works while no administrator exists. Remove `BOOTSTRAP_KEY` after setup. Use a private HTTP client or secret manager for the password and setup key; do not put them in a committed file or a shared command history.
+For local Worker testing, set `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` to a local PostgreSQL connection string, then run `npm run cf:dev`. Configure local R2 in Wrangler's local storage or test against a development bucket.
 
-## Cloudflare deployment
+## Database migrations
 
-1. Create a Cloudflare Pages project connected to this repository.
-2. Set the build command to `npm run build` and output directory to `dist`.
-3. Create the D1 database, set its identifier in `wrangler.toml`, then apply the schema remotely with `npx wrangler d1 migrations apply red-telephone --remote`.
-4. Add the Pages secrets `MAILER_API_KEY`, `EMAIL_FROM`, `PUBLIC_URL`, and the temporary `BOOTSTRAP_KEY` through the Cloudflare dashboard or Wrangler.
-5. Deploy with the Pages project or `npx wrangler pages deploy dist --project-name red-telephone`.
-6. Create the initial administrator as described above, then remove the setup key.
+The supported schema is PostgreSQL and lives in `src/db/schema.ts`. Generate future migrations with `npm run db:generate`; review the generated SQL before applying it. Files under `migrations/postgres` are for PostgreSQL. The old `migrations/0001_initial.sql` file is a legacy D1 draft and must not be applied to PostgreSQL.
 
-Do not deploy with the placeholder D1 ID. Set production secrets in Cloudflare, not in frontend code. Google Meet links are stored per session as manual URLs; no Google API integration is included. R2 uploads are not wired yet.
+## Checks
 
-## Current scope
-
-- The landing experience loads the actual GLB, uses Draco decoding, animates an HTML welcome overlay, and includes a WebGL fallback.
-- D1 schema covers users, registrations, sessions, groups, schedules, class sessions, attendance, announcements, exams/results, payment submissions, settings and audit records.
-- Implemented API paths: email-verified pending registration, password login, logout, current session, one-time administrator setup, administrator registration review, owner/admin group listing, and a student's own upcoming sessions.
-- Not implemented yet: password reset, session schedule/group CRUD, recurring class expansion or skipped dates, meetings API workflow, attendance/exams/result management, payment verification, file uploads/R2, analytics, operator management, and audit-log UI. The D1 tables alone do not make those workflows available.
-- No seed users or operational data are included. The platform begins with empty D1 tables.
+- `npm run lint` runs TypeScript checking.
+- `npm run build` creates the static assets in `dist`.
+- `npx wrangler deploy --dry-run` validates the Worker bundle and binding configuration without deploying.

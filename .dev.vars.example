@@ -1,0 +1,5 @@
+MAILER_API_KEY=""
+EMAIL_FROM="The English Room <verified-sender@example.com>"
+PUBLIC_URL="http://127.0.0.1:8787"
+APP_URL="http://127.0.0.1:8787"
+BOOTSTRAP_KEY="replace-with-a-long-random-one-time-secret"

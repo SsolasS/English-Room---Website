@@ -28,6 +28,7 @@ export default function BoothScene({ config }: { config: Config }) {
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
+        alpha: true,
         antialias: window.devicePixelRatio < 2,
         powerPreference: 'low-power',
       });
@@ -40,11 +41,10 @@ export default function BoothScene({ config }: { config: Config }) {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
-    renderer.setClearColor(0xffffff, 1);
+    renderer.setClearColor(0x000000, 0);
     element.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#ffffff');
     const camera = new THREE.PerspectiveCamera(32, element.clientWidth / element.clientHeight, 0.1, 100);
     scene.add(new THREE.HemisphereLight(0xffffff, 0xeeeeea, 2.1));
     const key = new THREE.DirectionalLight(0xffffff, 3);
@@ -61,7 +61,7 @@ export default function BoothScene({ config }: { config: Config }) {
     let isVisible = true;
     let door: THREE.Group | undefined;
     const closedAngle = Math.PI;
-    const openingAngle = (3 * Math.PI) / 2;
+    const openingAngle = Math.PI + THREE.MathUtils.degToRad(120);
     let doorOpen = false;
     let loveSign: THREE.Group | undefined;
     let signHover: gsap.core.Tween | undefined;
@@ -166,10 +166,10 @@ export default function BoothScene({ config }: { config: Config }) {
         gsap.to(door.rotation, { y: openingAngle, duration: reducedMotion ? 0.01 : 0.95, ease: 'power2.inOut', overwrite: true });
         if (loveSign) {
           gsap.killTweensOf(loveSign.position);
-          gsap.to(loveSign.scale, { x: 1, y: 1, z: 1, duration: reducedMotion ? 0.01 : 0.38, ease: 'back.out(2.2)', delay: reducedMotion ? 0 : 0.28, overwrite: true });
-          gsap.to(loveSign.position, { x: size.x * 0.88, y: size.y * 0.03, duration: reducedMotion ? 0.01 : 0.68, ease: 'power3.out', delay: reducedMotion ? 0 : 0.28, overwrite: true });
+          gsap.to(loveSign.scale, { x: 1, y: 1, z: 1, duration: reducedMotion ? 0.01 : 0.38, ease: 'back.out(2.2)', delay: reducedMotion ? 0 : 0.48, overwrite: true });
+          gsap.to(loveSign.position, { x: size.x * 0.88, y: size.y * 0.03, duration: reducedMotion ? 0.01 : 0.68, ease: 'power3.out', delay: reducedMotion ? 0 : 0.48, overwrite: true });
           signHover?.kill();
-          signHover = gsap.to(loveSign.position, { y: size.y * 0.075, duration: 1.15, ease: 'sine.inOut', repeat: -1, yoyo: true, delay: reducedMotion ? 0 : 0.9 });
+          signHover = gsap.to(loveSign.position, { y: size.y * 0.075, duration: 1.15, ease: 'sine.inOut', repeat: -1, yoyo: true, delay: reducedMotion ? 0 : 1.1 });
         }
       };
       const closeDoor = () => {
@@ -186,7 +186,13 @@ export default function BoothScene({ config }: { config: Config }) {
       };
       const playEntrance = () => {
         activeTimeline?.kill();
+        signHover?.kill();
         gsap.killTweensOf(boothRoot);
+        if (loveSign) {
+          gsap.killTweensOf([loveSign.position, loveSign.scale]);
+          loveSign.position.set(size.x * 0.25, -size.y * 0.03, size.z * 0.28);
+          loveSign.scale.setScalar(0.001);
+        }
         if (door) {
           gsap.killTweensOf(door.rotation);
           door.rotation.y = closedAngle;
@@ -200,6 +206,11 @@ export default function BoothScene({ config }: { config: Config }) {
           activeTimeline.to(boothRoot.scale, { x: 1, y: 1, z: 1, duration: 1.1, ease: 'power3.out' }, 0);
           activeTimeline.to(boothRoot.rotation, { y: baseYaw, duration: 1.65, ease: 'power2.inOut' }, 0);
           activeTimeline.to(camera.position, { x: size.x * 0.38, y: size.y * 0.62, z: size.z * 3.1, duration: 1.5, ease: 'power2.inOut', onUpdate: () => camera.lookAt(0, 0, 0) }, 0.1);
+          activeTimeline.call(() => {
+            if (!disposed) openDoor();
+          }, undefined, 1.2);
+        } else {
+          openDoor();
         }
       };
       toggleDoor.current = () => {
@@ -223,6 +234,7 @@ export default function BoothScene({ config }: { config: Config }) {
       window.removeEventListener('blur', resetMouseTarget);
       cancelAnimationFrame(frame);
       activeTimeline?.kill();
+      signHover?.kill();
       resizeObserver.disconnect();
       visibilityObserver?.disconnect();
       draco.dispose();

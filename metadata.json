@@ -1,0 +1,6 @@
+{
+  "name": "The English Room",
+  "description": "The English Room: a thoughtful place to learn English, built around live teaching and a little London character.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
